@@ -1,0 +1,175 @@
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <U8g2lib.h>
+#include <math.h>
+
+// OLED: 128x64, I2C, low RAM page buffer
+U8G2_SSD1306_128X64_NONAME_1_HW_I2C
+display(U8G2_R0, U8X8_PIN_NONE);
+
+// MPU6050
+Adafruit_MPU6050 mpu;
+
+// Pins
+#define RED_LED 7
+#define GREEN_LED 6
+#define BUZZER 8
+
+// Settings
+const float SHAKE_THRESHOLD = 3.5;
+const int REQUIRED_SHAKES = 3;
+const unsigned long ALERT_TIME = 5000;
+
+float vibration = 0;
+int shakeCount = 0;
+
+bool alertActive = false;
+unsigned long alertStart = 0;
+unsigned long lastRead = 0;
+
+void showScreen() {
+  display.firstPage();
+
+  do {
+    display.setFont(u8g2_font_6x10_tf);
+
+    display.drawStr(0, 12, "EARTHQUAKE ALERT");
+
+    display.drawHLine(0, 16, 128);
+
+    if (alertActive) {
+      display.setFont(u8g2_font_7x14B_tf);
+      display.drawStr(15, 36, "DANGER!");
+      display.setFont(u8g2_font_6x10_tf);
+      display.drawStr(0, 52, "EARTHQUAKE DETECTED");
+    } else {
+      display.drawStr(0, 31, "SYSTEM: NORMAL");
+
+      display.setCursor(0, 47);
+      display.print("Vibration: ");
+      display.print(vibration, 2);
+
+      display.setCursor(0, 61);
+      display.print("Shake count: ");
+      display.print(shakeCount);
+    }
+
+  } while (display.nextPage());
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+
+  pinMode(RED_LED, OUTPUT);
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+
+  digitalWrite(RED_LED, LOW);
+  digitalWrite(GREEN_LED, HIGH);
+  noTone(BUZZER);
+
+  Serial.println("EARTHQUAKE ALERT SYSTEM");
+  Serial.println("Initializing...");
+
+  // Initialize OLED
+  display.begin();
+
+  Serial.println("OLED INITIALIZED");
+
+  // Initialize MPU6050
+  if (!mpu.begin(0x68)) {
+    Serial.println("MPU6050 NOT FOUND!");
+
+    display.firstPage();
+    do {
+      display.setFont(u8g2_font_6x10_tf);
+      display.drawStr(0, 20, "MPU6050 ERROR!");
+      display.drawStr(0, 40, "CHECK CONNECTION");
+    } while (display.nextPage());
+
+    while (true) {
+      digitalWrite(RED_LED, HIGH);
+      delay(300);
+      digitalWrite(RED_LED, LOW);
+      delay(300);
+    }
+  }
+
+  mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
+  mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+
+  Serial.println("MPU6050 INITIALIZED");
+  Serial.println("SYSTEM READY");
+
+  showScreen();
+}
+
+void loop() {
+
+  if (millis() - lastRead < 100) {
+    return;
+  }
+
+  lastRead = millis();
+
+  sensors_event_t a, g, temp;
+
+  mpu.getEvent(&a, &g, &temp);
+
+  // Calculate total acceleration
+  float totalAcceleration = sqrt(
+    a.acceleration.x * a.acceleration.x +
+    a.acceleration.y * a.acceleration.y +
+    a.acceleration.z * a.acceleration.z
+  );
+
+  // Remove gravity effect
+  vibration = fabs(totalAcceleration - 9.81);
+
+  Serial.print("Vibration: ");
+  Serial.println(vibration);
+
+  // Detect earthquake-like vibration
+  if (!alertActive) {
+
+    if (vibration > SHAKE_THRESHOLD) {
+      shakeCount++;
+    } else if (shakeCount > 0) {
+      shakeCount--;
+    }
+
+    if (shakeCount >= REQUIRED_SHAKES) {
+      alertActive = true;
+      alertStart = millis();
+
+      Serial.println("EARTHQUAKE ALERT!");
+
+    }
+  }
+
+  // Alert operation
+  if (alertActive) {
+
+    digitalWrite(RED_LED, HIGH);
+    digitalWrite(GREEN_LED, LOW);
+
+    tone(BUZZER, 1000);
+
+    if (millis() - alertStart >= ALERT_TIME) {
+      alertActive = false;
+      shakeCount = 0;
+      noTone(BUZZER);
+    }
+
+  } else {
+
+    digitalWrite(RED_LED, LOW);
+    digitalWrite(GREEN_LED, HIGH);
+
+    noTone(BUZZER);
+  }
+
+  showScreen();
+}
